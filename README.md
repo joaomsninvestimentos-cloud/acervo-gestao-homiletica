@@ -61,6 +61,8 @@ O Chrome no MIUI (Poco X4 Pro 5G) costuma **cortar o download** da aba Releases 
 
 A partir da v1.2.0 o APK tambem fica em `apk/AcervoHomiletico.apk` no GitHub Pages (sem redirect). O app avisa no celular quando houver versao nova.
 
+A v1.4.0 traz escape de HTML nos textos do usuário/IA, chave do Gemini fora da URL, importar backup JSON (com cópia automática antes de importar/restaurar), aviso de erro ao salvar, atualização confiável do PWA com aviso de nova versão, Wake Lock e fonte lembrada no Modo Púlpito, busca sem acento, contadores dinâmicos e geração de ícones PNG no build.
+
 A v1.3.1 remove a permissao `REQUEST_INSTALL_PACKAGES` (o Play Protect barrava o sideload por causa dela), assina o APK em v1/v2/v3 e nao permite trafego HTTP. Se o Protect ainda aparecer, toque em Mais detalhes e Instalar mesmo assim.
 
 ### Opcao D — Atualizacao automatica (Vercel)

@@ -4,6 +4,42 @@
   const THEME_KEY = 'acervo_homiletico_dark_v1';
   const CHAT_KEY = 'acervo_homiletico_ai_chat_v1';
   const GEMINI_KEY_STORAGE = 'acervo_homiletico_gemini_key_v1';
+  const SNAPSHOT_KEY = 'acervo_homiletico_snapshot_v1';
+  const PULPIT_FONT_KEY = 'acervo_homiletico_pulpit_font_v1';
+  const VALID_STATUS = ['pregada', 'pronto', 'acervo'];
+
+  // Todo texto vindo do usuário, da IA ou de um backup importado passa por
+  // esc() antes de entrar em innerHTML (evita quebra de tela e injeção).
+  function esc(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function normalizeText(value) {
+    return String(value ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+  }
+
+  function safeYoutubeUrl(url) {
+    try {
+      const u = new URL(String(url || ''));
+      if (u.protocol === 'https:' && /(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(u.hostname)) return u.href;
+    } catch (e) {}
+    return '#';
+  }
+
+  let saveErrorWarned = false;
+  function warnSaveError() {
+    if (saveErrorWarned) return;
+    saveErrorWarned = true;
+    alert('Não foi possível salvar no aparelho (armazenamento cheio ou bloqueado). Exporte um backup JSON para nao perder suas alterações.');
+  }
 
   let acervo = [];
   // activeView:
@@ -20,7 +56,7 @@
   let compareAllVersions = false;
 
   // Pulpit Mode State
-  let pulpitFontSize = 1.14;
+  let pulpitFontSize = parseFloat(localStorage.getItem(PULPIT_FONT_KEY)) || 1.14;
   let pulpitSeconds = 0;
   let pulpitTimerInterval = null;
 
@@ -102,16 +138,59 @@
     }
   ];
 
+  function normalizeItem(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const str = (v, fallback = '') => (typeof v === 'string' ? v : fallback);
+    const strArr = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+    const versoes = raw.versoes && typeof raw.versoes === 'object' ? raw.versoes : {};
+    const louvor = raw.louvor && typeof raw.louvor === 'object' ? raw.louvor : {};
+    const esboco = raw.esboco && typeof raw.esboco === 'object' ? raw.esboco : {};
+    return {
+      id: str(raw.id) || ('item-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)),
+      status: VALID_STATUS.includes(raw.status) ? raw.status : 'acervo',
+      titulo: str(raw.titulo, 'Sem título'),
+      proposicao: str(raw.proposicao),
+      referencia: str(raw.referencia),
+      livro: str(raw.livro, 'Bíblia'),
+      tema: str(raw.tema, 'Restauração'),
+      tags: strArr(raw.tags),
+      dataMinistracao: str(raw.dataMinistracao),
+      localMinistracao: str(raw.localMinistracao),
+      anotacoesRetorno: str(raw.anotacoesRetorno),
+      versoes: {
+        NVT: str(versoes.NVT), NVI: str(versoes.NVI),
+        NTLH: str(versoes.NTLH), MENSAGEM: str(versoes.MENSAGEM)
+      },
+      textosApoio: strArr(raw.textosApoio),
+      louvor: {
+        titulo: str(louvor.titulo), artista: str(louvor.artista), trecho: str(louvor.trecho),
+        youtubeUrl: safeYoutubeUrl(louvor.youtubeUrl) === '#' ? '' : louvor.youtubeUrl,
+        youtubeId: /^[A-Za-z0-9_-]{11}$/.test(louvor.youtubeId || '') ? louvor.youtubeId : '',
+        tomPad: ['C','D','E','F','G','A'].includes(louvor.tomPad) ? louvor.tomPad : 'G'
+      },
+      esboco: {
+        introducao: str(esboco.introducao),
+        topicos: (Array.isArray(esboco.topicos) ? esboco.topicos : []).map((t) => ({
+          titulo: str(t && t.titulo), exposicao: str(t && t.exposicao), aplicacao: str(t && t.aplicacao)
+        })),
+        conclusao: str(esboco.conclusao), apelo: str(esboco.apelo)
+      }
+    };
+  }
+
   function loadData() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          acervo = parsed;
+          acervo = parsed.map(normalizeItem).filter(Boolean);
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      // Preserva a copia ilegível para recuperação manual em vez de apagá-la.
+      try { localStorage.setItem(SNAPSHOT_KEY + '_corrompido', localStorage.getItem(STORAGE_KEY) || ''); } catch (err) {}
+    }
     if (!acervo || acervo.length === 0) {
       acervo = JSON.parse(JSON.stringify(window.ACERVO_INICIAL || []));
       saveData();
@@ -139,7 +218,8 @@
   function saveData() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(acervo));
-    } catch (e) {}
+      saveErrorWarned = false;
+    } catch (e) { warnSaveError(); }
     updateKPIs();
     renderDrawerHandles();
   }
@@ -147,14 +227,29 @@
   function saveChat() {
     try {
       localStorage.setItem(CHAT_KEY, JSON.stringify(chatHistory.slice(-30)));
-    } catch (e) {}
+    } catch (e) { warnSaveError(); }
+  }
+
+  function snapshotCurrentData() {
+    try { localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(acervo)); } catch (e) {}
   }
 
   function resetToDefaultData() {
-    if (confirm('Deseja restaurar as 61 passagens originais de fábrica?')) {
-      acervo = JSON.parse(JSON.stringify(window.ACERVO_INICIAL || []));
-      saveData();
-      renderAll();
+    if (!confirm('Restaurar as 61 passagens originais? Suas edições atuais serão guardadas numa cópia de segurança e voce poderá desfazer.')) return;
+    snapshotCurrentData();
+    exportJSON('antes-de-restaurar');
+    acervo = JSON.parse(JSON.stringify(window.ACERVO_INICIAL || [])).map(normalizeItem).filter(Boolean);
+    saveData();
+    renderAll();
+    if (confirm('Passagens originais restauradas e backup baixado. Quer desfazer e voltar ao que estava antes?')) {
+      try {
+        const snap = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || '[]');
+        if (Array.isArray(snap) && snap.length) {
+          acervo = snap.map(normalizeItem).filter(Boolean);
+          saveData();
+          renderAll();
+        }
+      } catch (e) {}
     }
   }
 
@@ -262,6 +357,9 @@
     };
 
     setEl('kpiTotal', total);
+    setEl('navProntoCount', `Prontos (${cPronto})`);
+    setEl('navPregadaCount', `Pregadas (${cPregada})`);
+    setEl('navAcervoCount', `Acervo (${cAcervo})`);
     setEl('kpiPregada', cPregada);
     setEl('kpiPronto', cPronto);
     setEl('kpiAcervo', cAcervo);
@@ -277,10 +375,10 @@
       const viewId = `theme:${meta.id}`;
       const isActive = activeView === viewId;
       return `
-        <button type="button" class="drawer-handle-btn ${isActive ? 'active' : ''}" data-open-theme="${meta.id}" title="${meta.title}">
+        <button type="button" class="drawer-handle-btn ${isActive ? 'active' : ''}" data-open-theme="${esc(meta.id)}" title="${esc(meta.title)}">
           <span class="handle-left">
-            <span class="handle-icon">${meta.icon}</span>
-            <span class="handle-name">${meta.shortName}</span>
+            <span class="handle-icon">${esc(meta.icon)}</span>
+            <span class="handle-name">${esc(meta.shortName)}</span>
           </span>
           <span class="handle-badge">${count}</span>
         </button>
@@ -316,7 +414,7 @@
   }
 
   function renderCardHTML(item) {
-    const badgeClass = `status-${item.status}`;
+    const badgeClass = `status-${esc(item.status)}`;
     const nextAction = item.status === 'acervo'
       ? { to: 'pronto', label: '➔ Esboço Pronto' }
       : item.status === 'pronto'
@@ -324,33 +422,33 @@
         : { to: 'pronto', label: '↺ Reagendar' };
 
     return `
-      <article class="sermon-card" data-id="${item.id}">
+      <article class="sermon-card" data-id="${esc(item.id)}">
         <div class="card-top">
-          <span class="ref-pill">📖 ${item.referencia}</span>
+          <span class="ref-pill">📖 ${esc(item.referencia)}</span>
           <span class="status-badge ${badgeClass}">${statusLabel(item.status)}</span>
         </div>
-        <h3 class="card-title">${item.titulo}</h3>
-        <div class="card-verse-preview">${item.versoes?.NVT || ''}</div>
+        <h3 class="card-title">${esc(item.titulo)}</h3>
+        <div class="card-verse-preview">${esc(item.versoes?.NVT || 'Ainda não cadastrado.')}</div>
         <div class="card-worship">
-          <span>🎵 <strong>${item.louvor?.titulo || 'Louvor Âncora'}</strong> — ${item.louvor?.artista || ''}</span>
-          <span style="font-weight:700;color:var(--accent-gold);">Tom ${item.louvor?.tomPad || 'G'}</span>
+          <span>🎵 <strong>${esc(item.louvor?.titulo || 'Louvor Âncora')}</strong> — ${esc(item.louvor?.artista || '')}</span>
+          <span style="font-weight:700;color:var(--accent-gold);">Tom ${esc(item.louvor?.tomPad || 'G')}</span>
         </div>
         <div class="card-tags">
-          <span class="tag-item">🏷️ ${item.tema}</span>
-          ${(item.tags || []).slice(0, 2).map((tg) => `<span class="tag-item">#${tg}</span>`).join('')}
+          <span class="tag-item">🏷️ ${esc(item.tema)}</span>
+          ${(item.tags || []).slice(0, 2).map((tg) => `<span class="tag-item">#${esc(tg)}</span>`).join('')}
         </div>
         <div class="card-footer">
-          <span class="card-meta">📅 ${item.dataMinistracao || 'Sem data'}${item.status === 'pregada' && item.localMinistracao ? ' · ' + item.localMinistracao : ''}</span>
+          <span class="card-meta">📅 ${esc(item.dataMinistracao || 'Sem data')}${esc(item.status === 'pregada' && item.localMinistracao ? ' · ' + item.localMinistracao : '')}</span>
           <div class="card-actions">
             ${item.status === 'acervo' ? `
-              <button class="mini-btn ai-mini ai-expand-btn" data-id="${item.id}" title="Gerar exposição profunda desta passagem com a IA">
+              <button class="mini-btn ai-mini ai-expand-btn" data-id="${esc(item.id)}" title="Gerar exposição profunda desta passagem com a IA">
                 🤖 Gerar c/ IA
               </button>
             ` : ''}
-            <button class="mini-btn quick-move-btn" data-id="${item.id}" data-to="${nextAction.to}">
+            <button class="mini-btn quick-move-btn" data-id="${esc(item.id)}" data-to="${nextAction.to}">
               ${nextAction.label}
             </button>
-            <button class="mini-btn primary open-card-btn" data-id="${item.id}">
+            <button class="mini-btn primary open-card-btn" data-id="${esc(item.id)}">
               Abrir
             </button>
           </div>
@@ -363,14 +461,14 @@
   // CONVERSATIONAL AI HOMILETIC GENERATOR
   // ==========================================
   function inferThemeFromPrompt(promptText) {
-    const p = promptText.toLowerCase();
+    const p = normalizeText(promptText);
     if (p.includes('deserto') || p.includes('prova') || p.includes('fornalha') || p.includes('crise') || p.includes('luta')) return 'Deserto & Provação';
-    if (p.includes('oraç') || p.includes('ansiedade') || p.includes('clamor') || p.includes('batalha') || p.includes('jejum')) return 'Oração';
-    if (p.includes('sabedoria') || p.includes('decis') || p.includes('provérbios') || p.includes('neemias') || p.includes('tempo')) return 'Sabedoria';
-    if (p.includes('fé') || p.includes('provisão') || p.includes('milagre') || p.includes('jiré') || p.includes('jordão')) return 'Fé & Provisão';
-    if (p.includes('graça') || p.includes('cruz') || p.includes('perdão') || p.includes('salvação') || p.includes('sangue')) return 'Graça & Salvação';
-    if (p.includes('adoração') || p.includes('louvor') || p.includes('espírito') || p.includes('culto') || p.includes('videira')) return 'Adoração & Louvor';
-    if (p.includes('soberania') || p.includes('barco') || p.includes('tempestade') || p.includes('pastor') || p.includes('refúgio')) return 'Soberania';
+    if (p.includes('orac') || p.includes('ansiedade') || p.includes('clamor') || p.includes('batalha') || p.includes('jejum')) return 'Oração';
+    if (p.includes('sabedoria') || p.includes('decis') || p.includes('proverbios') || p.includes('neemias') || p.includes('tempo')) return 'Sabedoria';
+    if (p.includes('fe ') || p.includes('fe,') || p.includes('provisao') || p.includes('milagre') || p.includes('jire') || p.includes('jordao')) return 'Fé & Provisão';
+    if (p.includes('graca') || p.includes('cruz') || p.includes('perdao') || p.includes('salvacao') || p.includes('sangue')) return 'Graça & Salvação';
+    if (p.includes('adoracao') || p.includes('louvor') || p.includes('espirito') || p.includes('culto') || p.includes('videira')) return 'Adoração & Louvor';
+    if (p.includes('soberania') || p.includes('barco') || p.includes('tempestade') || p.includes('pastor') || p.includes('refugio')) return 'Soberania';
     return 'Restauração';
   }
 
@@ -411,12 +509,12 @@
 
     const titulo = matchedExisting?.titulo
       ? `${matchedExisting.titulo}`
-      : `A Fidelidade de Deus em ${ref}: ${cleanPromptTopic ? cleanPromptTopic.slice(0, 48) : 'Fé e Renovação Espiritual'}`;
+      : `A Fidelidade de Deus em ${esc(ref)}: ${cleanPromptTopic ? cleanPromptTopic.slice(0, 48) : 'Fé e Renovação Espiritual'}`;
 
     const proposicao = `A revelação bíblica de ${ref} nos ensina que o caráter fiel de Deus governa cada estação da nossa história, transformando a nossa fragilidade em testemunho vivo da Sua graça (${tema}).`;
 
     const nvtBase = matchedExisting?.versoes?.NVT ||
-      `“Texto bíblico base de ${ref} na Nova Versão Transformadora (NVT) — proclamando a fidelidade pactual do Senhor e o Seu cuidado soberano sobre aqueles que Nele confiam.” (${ref} – NVT)`;
+      `“Texto bíblico base de ${esc(ref)} na Nova Versão Transformadora (NVT) — proclamando a fidelidade pactual do Senhor e o Seu cuidado soberano sobre aqueles que Nele confiam.” (${esc(ref)} – NVT)`;
 
     const apoio = matchedExisting?.textosApoio?.length
       ? matchedExisting.textosApoio
@@ -434,12 +532,9 @@
       tags: [tema, 'Exposição Bíblica', 'Gerado com IA', livro],
       dataMinistracao: 'Pronto para Ministrar',
       localMinistracao: 'Culto de Celebração / Ensino',
-      versoes: {
-        NVT: nvtBase,
-        NVI: nvtBase.replace('NVT', 'NVI'),
-        NTLH: nvtBase.replace('NVT', 'NTLH'),
-        MENSAGEM: nvtBase.replace('NVT', 'A Mensagem')
-      },
+      versoes: matchedExisting?.versoes
+        ? { ...matchedExisting.versoes }
+        : { NVT: nvtBase, NVI: '', NTLH: '', MENSAGEM: '' },
       textosApoio: apoio,
       louvor: {
         titulo: louvor.titulo,
@@ -450,10 +545,10 @@
         tomPad: louvor.tomPad || 'G'
       },
       esboco: {
-        introducao: `No contexto histórico e canônico de ${livro} (${ref}), o Espírito Santo confronta a tendência humana ao abatimento e aponta para a soberania e aliança do Senhor. Ao examinarmos esta passagem sob uma ótica expositiva e pastoral, descobrimos três verdades transformadoras para a igreja hoje.`,
+        introducao: `No contexto histórico e canônico de ${livro} (${esc(ref)}), o Espírito Santo confronta a tendência humana ao abatimento e aponta para a soberania e aliança do Senhor. Ao examinarmos esta passagem sob uma ótica expositiva e pastoral, descobrimos três verdades transformadoras para a igreja hoje.`,
         topicos: [
           {
-            titulo: `I. O Diagnóstico da Condição Humana Diante do Texto (${ref})`,
+            titulo: `I. O Diagnóstico da Condição Humana Diante do Texto (${esc(ref)})`,
             exposicao: `O texto começa expondo a realidade concreta vivida pelo povo de Deus em ${livro}. Longe de esconder as tensões da jornada, a Escritura mostra que até os servos mais fiéis enfrentam momentos em que os recursos naturais se esgotam para que a glória seja exclusivamente do Senhor.`,
             aplicacao: `Reconheça diante de Deus onde suas próprias forças chegaram ao limite hoje. A honestidade no altar é o primeiro passo para o milagre.`
           },
@@ -464,11 +559,11 @@
           },
           {
             titulo: `III. A Resposta Prática de Fé, Obediência e Adoração`,
-            exposicao: `A exposição de ${ref} culmina em um chamado à ação espiritual. A fé bíblica genuína não é passiva; ela se levanta em obediência, reconstrói o altar e glorifica a Cristo antes mesmo de ver a nuvem de chuva no horizonte.`,
+            exposicao: `A exposição de ${esc(ref)} culmina em um chamado à ação espiritual. A fé bíblica genuína não é passiva; ela se levanta em obediência, reconstrói o altar e glorifica a Cristo antes mesmo de ver a nuvem de chuva no horizonte.`,
             aplicacao: `Saia deste culto com uma decisão prática de obediência, perdão ou perseverança durante esta semana.`
           }
         ],
-        conclusao: `Em ${ref}, contemplamos a suficiência de Cristo para sustentar a Sua igreja. O mesmo Deus que agiu com poder nas páginas de ${livro} continua escrevendo histórias de redenção hoje.`,
+        conclusao: `Em ${esc(ref)}, contemplamos a suficiência de Cristo para sustentar a Sua igreja. O mesmo Deus que agiu com poder nas páginas de ${livro} continua escrevendo histórias de redenção hoje.`,
         apelo: `Ao som do louvor âncora "${louvor.titulo}" (${louvor.artista}, Tom ${louvor.tomPad}), convide a igreja a ficar de pé e abrir o coração para uma oração de entrega, renovo e consagração no altar.`
       }
     };
@@ -495,9 +590,9 @@
     }
     try {
       const sysInstruction = `Você é um Mentor Homilético e Teólogo Pastoral. Crie esboços expositivos profundos, bíblicos (baseados na NVT) e práticos. Responda exclusivamente em JSON válido com as chaves: titulo, proposicao, referencia, livro, tema (escolha exatamente um entre: "Restauração", "Deserto & Provação", "Soberania", "Oração", "Sabedoria", "Fé & Provisão", "Graça & Salvação", "Adoração & Louvor"), nvt, textosApoio (array de strings), louvorTitulo, louvorArtista, louvorTrecho, louvorTom ("C","D","E","F","G" ou "A"), introducao, topico1Titulo, topico1Exposicao, topico1Aplicacao, topico2Titulo, topico2Exposicao, topico2Aplicacao, topico3Titulo, topico3Exposicao, topico3Aplicacao, conclusao, apelo.`;
-      const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`, {
+      const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey.trim() },
         body: JSON.stringify({
           contents: [{ parts: [{ text: `${sysInstruction}\n\nPedido do Pregador: ${userPrompt}` }] }],
           generationConfig: { responseMimeType: 'application/json' }
@@ -519,12 +614,7 @@
         tags: [parsed.tema || 'Restauração', 'Gerado c/ Gemini IA', parsed.livro || 'Exposição'],
         dataMinistracao: 'Pronto para Ministrar',
         localMinistracao: 'Culto de Celebração',
-        versoes: {
-          NVT: parsed.nvt || '',
-          NVI: parsed.nvt || '',
-          NTLH: parsed.nvt || '',
-          MENSAGEM: parsed.nvt || ''
-        },
+        versoes: { NVT: parsed.nvt || '', NVI: '', NTLH: '', MENSAGEM: '' },
         textosApoio: Array.isArray(parsed.textosApoio) ? parsed.textosApoio : ['Romanos 8:28'],
         louvor: {
           titulo: parsed.louvorTitulo || 'Bondade de Deus',
@@ -562,7 +652,7 @@
   }
 
   function formatMarkdownSimple(str) {
-    return (str || '')
+    return esc(str || '')
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
       .replace(/\*(.+?)\*/g, '<em>$1</em>')
       .replace(/\n/g, '<br>');
@@ -604,7 +694,7 @@
             </span>
             <select id="aiSelectAcervoItem" style="flex:1;min-width:210px;padding:7px 10px;border-radius:9px;border:1px solid var(--border-color);background:var(--bg-surface);color:var(--text-primary);font-size:0.8rem;">
               <option value="">-- Selecione uma das ${acervoItems.length} passagens em acervo para desenvolver --</option>
-              ${acervoItems.map((it) => `<option value="${it.id}">[${it.tema}] ${it.referencia} — ${it.titulo}</option>`).join('')}
+              ${acervoItems.map((it) => `<option value="${esc(it.id)}">[${esc(it.tema)}] ${esc(it.referencia)} — ${esc(it.titulo)}</option>`).join('')}
             </select>
             <button class="mini-btn primary" id="aiGenerateFromAcervoBtn">
               ✨ Gerar Exposição
@@ -632,20 +722,20 @@
 
         <div class="ai-messages-area" id="aiMessagesArea">
           ${chatHistory.map((msg) => `
-            <div class="chat-bubble ${msg.role}">
+            <div class="chat-bubble ${msg.role === 'user' ? 'user' : 'assistant'}">
               <div>${formatMarkdownSimple(msg.text)}</div>
               ${msg.draftKey && generatedDraftsMap[msg.draftKey] ? `
                 <div class="ai-generated-card">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                     <div>
-                      <span class="ref-pill">📖 ${generatedDraftsMap[msg.draftKey].referencia}</span>
-                      <span class="tag-item">🗄️ Gaveta: ${generatedDraftsMap[msg.draftKey].tema}</span>
+                      <span class="ref-pill">📖 ${esc(generatedDraftsMap[msg.draftKey].referencia)}</span>
+                      <span class="tag-item">🗄️ Gaveta: ${esc(generatedDraftsMap[msg.draftKey].tema)}</span>
                     </div>
                     <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <button class="mini-btn primary save-ai-draft-btn" data-draft-key="${msg.draftKey}">
-                        📥 Salvar e Abrir Gaveta "${generatedDraftsMap[msg.draftKey].tema}"
+                      <button class="mini-btn primary save-ai-draft-btn" data-draft-key="${esc(msg.draftKey)}">
+                        📥 Salvar e Abrir Gaveta "${esc(generatedDraftsMap[msg.draftKey].tema)}"
                       </button>
-                      <button class="mini-btn pulp-ai-draft-btn" data-draft-key="${msg.draftKey}">
+                      <button class="mini-btn pulp-ai-draft-btn" data-draft-key="${esc(msg.draftKey)}">
                         🎙️ Abrir no Púlpito
                       </button>
                     </div>
@@ -754,7 +844,7 @@
 
     // 2. If user is typing in the search bar, show matching results in an open search drawer
     if (searchQuery.trim() !== '') {
-      const q = searchQuery.toLowerCase();
+      const q = normalizeText(searchQuery);
       const matched = acervo.filter((item) => {
         const hay = [
           item.titulo,
@@ -766,16 +856,18 @@
           item.louvor?.artista,
           ...(item.tags || []),
           ...(item.textosApoio || []),
-          item.versoes?.NVT
-        ].filter(Boolean).join(' ').toLowerCase();
-        return hay.includes(q);
+          item.versoes?.NVT,
+          item.localMinistracao,
+          item.anotacoesRetorno
+        ].filter(Boolean).join(' ');
+        return normalizeText(hay).includes(q);
       });
 
       container.innerHTML = `
         <div class="opened-drawer-box">
           <div class="opened-drawer-topbar">
             <div>
-              <h2 style="font-size:1.05rem;font-weight:800;">🔍 Resultado da Busca: "${searchQuery}" (${matched.length})</h2>
+              <h2 style="font-size:1.05rem;font-weight:800;">🔍 Resultado da Busca: "${esc(searchQuery)}" (${matched.length})</h2>
               <p style="font-size:0.78rem;color:var(--text-secondary);">Limpe a busca ou clique em Fechar para voltar à Tela Limpa.</p>
             </div>
             <button class="mini-btn primary" id="closeDrawerToCleanBtn">✕ Fechar (Tela Limpa)</button>
@@ -845,14 +937,14 @@
         <div class="opened-drawer-box">
           <div class="opened-drawer-topbar">
             <div style="display:flex;align-items:center;gap:12px;">
-              <div style="font-size:1.75rem;">${meta.icon}</div>
+              <div style="font-size:1.75rem;">${esc(meta.icon)}</div>
               <div>
-                <h2 style="font-size:1.08rem;font-weight:800;">${meta.title}</h2>
-                <p style="font-size:0.78rem;color:var(--text-secondary);">${meta.desc}</p>
+                <h2 style="font-size:1.08rem;font-weight:800;">${esc(meta.title)}</h2>
+                <p style="font-size:0.78rem;color:var(--text-secondary);">${esc(meta.desc)}</p>
               </div>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button class="mini-btn ai-mini" id="drawerAiNewBtn" data-theme="${meta.id}">
+              <button class="mini-btn ai-mini" id="drawerAiNewBtn" data-theme="${esc(meta.id)}">
                 🤖 Gerar Nova Pregação neste Tema c/ IA
               </button>
               <button class="mini-btn primary" id="closeDrawerToCleanBtn" title="Fechar esta gaveta e voltar à Tela Limpa">
@@ -900,7 +992,7 @@
       const titles = {
         pregada: { icon: '✅', title: 'Gaveta Lista 1: Exposição Pregada (Histórico)', desc: 'Sermões já ministrados com data, local, esboço expositivo e louvor âncora.' },
         pronto: { icon: '🔥', title: 'Gaveta Lista 2: Esboço Pronto (Prontos para Pregar)', desc: 'Sermões completos prontos para levar ao Modo Púlpito.' },
-        acervo: { icon: '💡', title: 'Gaveta Lista 3: Em Acervo (49 Passagens na Fila)', desc: 'Toque em "🤖 Gerar c/ IA" em qualquer passagem para transformá-la em um Esboço Pronto.' }
+        acervo: { icon: '💡', title: 'Gaveta Lista 3: Em Acervo (Fila de Passagens)', desc: 'Toque em "🤖 Gerar c/ IA" em qualquer passagem para transformá-la em um Esboço Pronto.' }
       };
       const meta = titles[st] || titles.pronto;
 
@@ -908,10 +1000,10 @@
         <div class="opened-drawer-box">
           <div class="opened-drawer-topbar">
             <div style="display:flex;align-items:center;gap:12px;">
-              <div style="font-size:1.75rem;">${meta.icon}</div>
+              <div style="font-size:1.75rem;">${esc(meta.icon)}</div>
               <div>
-                <h2 style="font-size:1.08rem;font-weight:800;">${meta.title} (${items.length})</h2>
-                <p style="font-size:0.78rem;color:var(--text-secondary);">${meta.desc}</p>
+                <h2 style="font-size:1.08rem;font-weight:800;">${esc(meta.title)} (${items.length})</h2>
+                <p style="font-size:0.78rem;color:var(--text-secondary);">${esc(meta.desc)}</p>
               </div>
             </div>
             <button class="mini-btn primary" id="closeDrawerToCleanBtn">
@@ -976,7 +1068,7 @@
         activeView = 'ia';
         renderAll();
         handleSendAiMessage(
-          `Desenvolva em um Esboço Pronto completo a passagem do meu acervo: ${item.referencia} (${item.titulo}), no tema de ${item.tema}.`,
+          `Desenvolva em um Esboço Pronto completo a passagem do meu acervo: ${esc(item.referencia)} (${esc(item.titulo)}), no tema de ${esc(item.tema)}.`,
           item
         );
       });
@@ -1014,7 +1106,7 @@
       const item = acervo.find((x) => x.id === sel.value);
       if (item) {
         handleSendAiMessage(
-          `Desenvolva em um Esboço Pronto completo a passagem do meu acervo: ${item.referencia} (${item.titulo}), no tema de ${item.tema}.`,
+          `Desenvolva em um Esboço Pronto completo a passagem do meu acervo: ${esc(item.referencia)} (${esc(item.titulo)}), no tema de ${esc(item.tema)}.`,
           item
         );
       }
@@ -1095,17 +1187,17 @@
     const content = document.getElementById('sermonModalContent');
     if (!content) return;
 
-    const vText = (item.versoes && item.versoes[currentVersion]) || item.versoes?.NVT || '';
+    const vText = (item.versoes && item.versoes[currentVersion]) || 'Texto nesta versão ainda não cadastrado para esta passagem. Edite a ficha para adicioná-lo.';
 
     content.innerHTML = `
       <div class="modal-header">
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-            <span class="ref-pill" style="background:rgba(229,184,91,0.22);color:#FDE68A;border-color:#E5B85B;">📖 ${item.referencia}</span>
-            <span class="status-badge status-${item.status}">${statusLabel(item.status)}</span>
-            <span style="font-size:0.75rem;color:#CBD5E1;">🗄️ Gaveta: ${item.tema} • 📅 ${item.dataMinistracao || ''}</span>
+            <span class="ref-pill" style="background:rgba(229,184,91,0.22);color:#FDE68A;border-color:#E5B85B;">📖 ${esc(item.referencia)}</span>
+            <span class="status-badge status-${esc(item.status)}">${statusLabel(item.status)}</span>
+            <span style="font-size:0.75rem;color:#CBD5E1;">🗄️ Gaveta: ${esc(item.tema)} • 📅 ${esc(item.dataMinistracao || '')}</span>
           </div>
-          <h2 style="font-size:1.22rem;font-weight:800;line-height:1.3;">${item.titulo}</h2>
+          <h2 style="font-size:1.22rem;font-weight:800;line-height:1.3;">${esc(item.titulo)}</h2>
         </div>
         <button class="modal-close" id="closeDetailModalBtn" title="Fechar">✕</button>
       </div>
@@ -1116,13 +1208,13 @@
             Estágio no Fluxo Homilético (Toque para alterar status):
           </div>
           <div class="status-stepper">
-            <button class="step-btn ${item.status === 'acervo' ? 'active-acervo' : ''}" data-set-status="acervo">
+            <button class="step-btn ${esc(item.status === 'acervo' ? 'active-acervo' : '')}" data-set-status="acervo">
               💡 3. Em Acervo
             </button>
-            <button class="step-btn ${item.status === 'pronto' ? 'active-pronto' : ''}" data-set-status="pronto">
+            <button class="step-btn ${esc(item.status === 'pronto' ? 'active-pronto' : '')}" data-set-status="pronto">
               🔥 2. Esboço Pronto
             </button>
-            <button class="step-btn ${item.status === 'pregada' ? 'active-pregada' : ''}" data-set-status="pregada">
+            <button class="step-btn ${esc(item.status === 'pregada' ? 'active-pregada' : '')}" data-set-status="pregada">
               ✅ 1. Exposição Pregada
             </button>
           </div>
@@ -1133,7 +1225,7 @@
             🎯 Proposição Homilética Central
           </div>
           <div style="font-size:0.92rem;font-weight:600;color:var(--text-primary);">
-            ${item.proposicao}
+            ${esc(item.proposicao)}
           </div>
         </div>
 
@@ -1152,19 +1244,19 @@
           </div>
 
           ${!compareAllVersions ? `
-            <div class="bible-text-display">${vText}</div>
+            <div class="bible-text-display">${esc(vText)}</div>
           ` : `
             <div class="compare-grid">
-              <div class="compare-card"><strong>NVT (Nova Versão Transformadora)</strong>${item.versoes?.NVT || ''}</div>
-              <div class="compare-card"><strong>NVI (Nova Versão Internacional)</strong>${item.versoes?.NVI || ''}</div>
-              <div class="compare-card"><strong>NTLH (Linguagem de Hoje)</strong>${item.versoes?.NTLH || ''}</div>
-              <div class="compare-card"><strong>A Mensagem (Paráfrase Pastoral)</strong>${item.versoes?.MENSAGEM || ''}</div>
+              <div class="compare-card"><strong>NVT (Nova Versão Transformadora)</strong>${esc(item.versoes?.NVT || 'Ainda não cadastrado.')}</div>
+              <div class="compare-card"><strong>NVI (Nova Versão Internacional)</strong>${esc(item.versoes?.NVI || 'Ainda não cadastrado.')}</div>
+              <div class="compare-card"><strong>NTLH (Linguagem de Hoje)</strong>${esc(item.versoes?.NTLH || 'Ainda não cadastrado.')}</div>
+              <div class="compare-card"><strong>A Mensagem (Paráfrase Pastoral)</strong>${esc(item.versoes?.MENSAGEM || 'Ainda não cadastrado.')}</div>
             </div>
           `}
 
           <div style="margin-top:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <span style="font-size:0.75rem;font-weight:700;color:var(--text-secondary);">🔗 Textos de Apoio (Referências Cruzadas):</span>
-            ${(item.textosApoio || []).map((ref) => `<span class="tag-item" style="font-weight:700;color:var(--accent-navy);border-color:var(--accent-gold);">${ref}</span>`).join('')}
+            ${(item.textosApoio || []).map((ref) => `<span class="tag-item" style="font-weight:700;color:var(--accent-navy);border-color:var(--accent-gold);">${esc(ref)}</span>`).join('')}
           </div>
         </div>
 
@@ -1179,24 +1271,24 @@
 
           <div class="topic-card">
             <h4>Introdução & Contexto Bíblico</h4>
-            <p class="topic-exp">${item.esboco?.introducao || ''}</p>
+            <p class="topic-exp">${esc(item.esboco?.introducao || '')}</p>
           </div>
 
           ${(item.esboco?.topicos || []).map((t) => `
             <div class="topic-card">
-              <h4>${t.titulo}</h4>
-              <p class="topic-exp">${t.exposicao}</p>
+              <h4>${esc(t.titulo)}</h4>
+              <p class="topic-exp">${esc(t.exposicao)}</p>
               <div class="topic-app">
-                <strong>💡 Aplicação Pastoral Prática:</strong> ${t.aplicacao}
+                <strong>💡 Aplicação Pastoral Prática:</strong> ${esc(t.aplicacao)}
               </div>
             </div>
           `).join('')}
 
           <div class="topic-card">
             <h4>Conclusão & Apelo de Ministração</h4>
-            <p class="topic-exp"><strong>Conclusão:</strong> ${item.esboco?.conclusao || ''}</p>
+            <p class="topic-exp"><strong>Conclusão:</strong> ${esc(item.esboco?.conclusao || '')}</p>
             <div class="topic-app">
-              <strong>🔥 Direcionamento para o Apelo:</strong> ${item.esboco?.apelo || ''}
+              <strong>🔥 Direcionamento para o Apelo:</strong> ${esc(item.esboco?.apelo || '')}
             </div>
           </div>
         </div>
@@ -1204,8 +1296,8 @@
         ${item.status === 'pregada' || item.anotacoesRetorno ? `
           <div class="retorno-card">
             <div class="retorno-title">Anotacoes de retorno (pos-pulpito)</div>
-            <p class="retorno-meta">${item.localMinistracao || 'Local nao informado'} · ${item.dataMinistracao || ''}</p>
-            <p class="retorno-text">${item.anotacoesRetorno || 'Nenhuma anotacao ainda. Edite a ficha para registrar como a igreja recebeu a mensagem.'}</p>
+            <p class="retorno-meta">${esc(item.localMinistracao || 'Local nao informado')} · ${esc(item.dataMinistracao || '')}</p>
+            <p class="retorno-text">${esc(item.anotacoesRetorno || 'Nenhuma anotacao ainda. Edite a ficha para registrar como a igreja recebeu a mensagem.')}</p>
           </div>
         ` : ''}
 
@@ -1215,21 +1307,21 @@
               <div style="font-size:0.72rem;text-transform:uppercase;color:#E5B85B;font-weight:800;">
                 🎵 Louvor Âncora Conectado à Mensagem
               </div>
-              <h4 style="font-size:1.08rem;margin-top:2px;">${item.louvor?.titulo || ''} — <span style="color:#CBD5E1;font-weight:500;">${item.louvor?.artista || ''}</span></h4>
+              <h4 style="font-size:1.08rem;margin-top:2px;">${esc(item.louvor?.titulo || '')} — <span style="color:#CBD5E1;font-weight:500;">${esc(item.louvor?.artista || '')}</span></h4>
             </div>
-            <span class="ref-pill" style="background:rgba(229,184,91,0.2);color:#FDE68A;">Tom: ${item.louvor?.tomPad || 'G'} Maior</span>
+            <span class="ref-pill" style="background:rgba(229,184,91,0.2);color:#FDE68A;">Tom: ${esc(item.louvor?.tomPad || 'G')} Maior</span>
           </div>
 
-          <div class="worship-lyric">“${item.louvor?.trecho || ''}”</div>
+          <div class="worship-lyric">“${esc(item.louvor?.trecho || '')}”</div>
 
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
             <button class="icon-btn gold" id="playModalPadBtn">
-              🎹 ${padPlaying && padKey === (item.louvor?.tomPad || 'G') ? 'Parar Fundo Musical' : `Tocar Fundo de Oração (Tom ${item.louvor?.tomPad || 'G'})`}
+              🎹 ${padPlaying && padKey === (item.louvor?.tomPad || 'G') ? 'Parar Fundo Musical' : `Tocar Fundo de Oração (Tom ${esc(item.louvor?.tomPad || 'G')})`}
             </button>
             ${item.louvor?.youtubeId ? `
               <button class="icon-btn" id="toggleYoutubeEmbedBtn">▶️ Ver Clipe Integrado</button>
             ` : ''}
-            <a class="icon-btn" href="${item.louvor?.youtubeUrl || '#'}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+            <a class="icon-btn" href="${esc(safeYoutubeUrl(item.louvor?.youtubeUrl))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
               🔗 Abrir no YouTube ↗
             </a>
           </div>
@@ -1283,7 +1375,7 @@
         box.innerHTML = '';
       } else {
         box.classList.add('open');
-        box.innerHTML = `<iframe width="100%" height="100%" src="https://www.youtube-nocookie.com/embed/${item.louvor.youtubeId}" title="YouTube player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+        box.innerHTML = `<iframe width="100%" height="100%" src="https://www.youtube-nocookie.com/embed/${esc(item.louvor.youtubeId)}" title="YouTube player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
       }
     });
 
@@ -1292,7 +1384,7 @@
       activeView = 'ia';
       renderAll();
       handleSendAiMessage(
-        `Aprofunde e expanda a exposição homilética de ${item.referencia} (${item.titulo}), no tema de ${item.tema}.`,
+        `Aprofunde e expanda a exposição homilética de ${esc(item.referencia)} (${esc(item.titulo)}), no tema de ${esc(item.tema)}.`,
         item
       );
     });
@@ -1306,6 +1398,20 @@
     document.getElementById('printCurrentSermonBtn')?.addEventListener('click', () => window.print());
   }
 
+  let wakeLock = null;
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+    } catch (e) { /* aparelho sem suporte: segue sem travar a tela */ }
+  }
+  function releaseWakeLock() {
+    try { wakeLock && wakeLock.release(); } catch (e) {}
+    wakeLock = null;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && document.getElementById('pulpitOverlay')?.classList.contains('open')) requestWakeLock();
+  });
+
   function openPulpitMode(item) {
     const overlay = document.getElementById('pulpitOverlay');
     const body = document.getElementById('pulpitBody');
@@ -1314,15 +1420,15 @@
     body.style.setProperty('--pulpit-scale', `${pulpitFontSize}rem`);
     body.innerHTML = `
       <div style="margin-bottom:20px;">
-        <span class="ref-pill" style="font-size:0.9rem;">📖 ${item.referencia} (${currentVersion})</span>
-        <h1 style="font-size:1.65em;margin-top:8px;color:#F8FAFC;line-height:1.25;">${item.titulo}</h1>
-        <p style="color:#E5B85B;font-weight:600;margin-top:6px;">🎯 ${item.proposicao}</p>
+        <span class="ref-pill" style="font-size:0.9rem;">📖 ${esc(item.referencia)} (${currentVersion})</span>
+        <h1 style="font-size:1.65em;margin-top:8px;color:#F8FAFC;line-height:1.25;">${esc(item.titulo)}</h1>
+        <p style="color:#E5B85B;font-weight:600;margin-top:6px;">🎯 ${esc(item.proposicao)}</p>
       </div>
 
       <div style="background:#141C2B;border-left:5px solid #E5B85B;padding:18px;border-radius:0 14px 14px 0;margin-bottom:22px;font-family:Georgia,serif;">
         ${(item.versoes && item.versoes[currentVersion]) || item.versoes?.NVT || ''}
         <div style="margin-top:10px;font-family:sans-serif;font-size:0.8em;color:#94A3B8;">
-          🔗 Apoio: ${(item.textosApoio || []).join(' • ')}
+          🔗 Apoio: ${esc((item.textosApoio || []).join(' • '))}
         </div>
       </div>
 
@@ -1331,18 +1437,18 @@
           <input type="checkbox" class="pulpit-step-cb" style="width:20px;height:20px;">
           <span>INTRODUÇÃO CONTEXTUAL</span>
         </label>
-        <p>${item.esboco?.introducao || ''}</p>
+        <p>${esc(item.esboco?.introducao || '')}</p>
       </div>
 
       ${(item.esboco?.topicos || []).map((t, i) => `
         <div class="pulpit-topic-check" data-pulpit-step="t${i}">
           <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:800;color:#60A5FA;margin-bottom:6px;">
             <input type="checkbox" class="pulpit-step-cb" style="width:20px;height:20px;">
-            <span>${t.titulo}</span>
+            <span>${esc(t.titulo)}</span>
           </label>
-          <p style="margin-bottom:10px;">${t.exposicao}</p>
+          <p style="margin-bottom:10px;">${esc(t.exposicao)}</p>
           <div style="background:rgba(229,184,91,0.14);border-left:3px solid #E5B85B;padding:10px 12px;border-radius:0 8px 8px 0;color:#FDE68A;">
-            <strong>👉 Aplicação:</strong> ${t.aplicacao}
+            <strong>👉 Aplicação:</strong> ${esc(t.aplicacao)}
           </div>
         </div>
       `).join('')}
@@ -1350,11 +1456,11 @@
       <div class="pulpit-topic-check" data-pulpit-step="concl">
         <label style="display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:800;color:#4ADE80;margin-bottom:6px;">
           <input type="checkbox" class="pulpit-step-cb" style="width:20px;height:20px;">
-          <span>CONCLUSÃO & APELO (${item.louvor?.titulo || 'Louvor Âncora'})</span>
+          <span>CONCLUSÃO & APELO (${esc(item.louvor?.titulo || 'Louvor Âncora')})</span>
         </label>
-        <p style="margin-bottom:10px;"><strong>Conclusão:</strong> ${item.esboco?.conclusao || ''}</p>
-        <p style="color:#FDE68A;"><strong>🔥 Apelo:</strong> ${item.esboco?.apelo || ''}</p>
-        <p style="margin-top:8px;font-size:0.85em;color:#CBD5E1;">🎵 Louvor Âncora: <strong>${item.louvor?.titulo || ''}</strong> (${item.louvor?.artista || ''}) — “${item.louvor?.trecho || ''}”</p>
+        <p style="margin-bottom:10px;"><strong>Conclusão:</strong> ${esc(item.esboco?.conclusao || '')}</p>
+        <p style="color:#FDE68A;"><strong>🔥 Apelo:</strong> ${esc(item.esboco?.apelo || '')}</p>
+        <p style="margin-top:8px;font-size:0.85em;color:#CBD5E1;">🎵 Louvor Âncora: <strong>${esc(item.louvor?.titulo || '')}</strong> (${esc(item.louvor?.artista || '')}) — “${esc(item.louvor?.trecho || '')}”</p>
       </div>
     `;
 
@@ -1370,6 +1476,7 @@
     }
     updatePadUI();
     overlay.classList.add('open');
+    requestWakeLock();
   }
 
   function formatTime(sec) {
@@ -1427,66 +1534,66 @@
         <div class="form-grid">
           <div class="form-group">
             <label>Título da Mensagem *</label>
-            <input type="text" id="fTitulo" required value="${(item.titulo || '').replace(/"/g, '&quot;')}" placeholder="Ex: Deserto: A Pedagogia de Deus">
+            <input type="text" id="fTitulo" required value="${esc(item.titulo || '')}" placeholder="Ex: Deserto: A Pedagogia de Deus">
           </div>
           <div class="form-group">
             <label>Referência Bíblica Principal *</label>
-            <input type="text" id="fReferencia" required value="${(item.referencia || '').replace(/"/g, '&quot;')}" placeholder="Ex: Êxodo 13:17-18">
+            <input type="text" id="fReferencia" required value="${esc(item.referencia || '')}" placeholder="Ex: Êxodo 13:17-18">
           </div>
           <div class="form-group">
             <label>Livro Bíblico</label>
-            <input type="text" id="fLivro" value="${(item.livro || '').replace(/"/g, '&quot;')}" placeholder="Ex: Êxodo">
+            <input type="text" id="fLivro" value="${esc(item.livro || '')}" placeholder="Ex: Êxodo">
           </div>
           <div class="form-group">
             <label>Lista / Status</label>
             <select id="fStatus">
-              <option value="pregada" ${item.status === 'pregada' ? 'selected' : ''}>1. Exposição Pregada (Concluído)</option>
-              <option value="pronto" ${item.status === 'pronto' ? 'selected' : ''}>2. Esboço Pronto (Pronto para Pregar)</option>
-              <option value="acervo" ${item.status === 'acervo' ? 'selected' : ''}>3. Em Acervo (Banco de Ideias)</option>
+              <option value="pregada" ${esc(item.status === 'pregada' ? 'selected' : '')}>1. Exposição Pregada (Concluído)</option>
+              <option value="pronto" ${esc(item.status === 'pronto' ? 'selected' : '')}>2. Esboço Pronto (Pronto para Pregar)</option>
+              <option value="acervo" ${esc(item.status === 'acervo' ? 'selected' : '')}>3. Em Acervo (Banco de Ideias)</option>
             </select>
           </div>
           <div class="form-group">
             <label>Gaveta Temática Principal</label>
             <select id="fTema">
-              ${THEME_DRAWERS_META.map((t) => `<option value="${t.id}" ${item.tema === t.id ? 'selected' : ''}>${t.icon} ${t.id}</option>`).join('')}
+              ${THEME_DRAWERS_META.map((t) => `<option value="${esc(t.id)}" ${esc(item.tema === t.id ? 'selected' : '')}>${esc(t.icon)} ${esc(t.id)}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
             <label>Data / Status de Agenda</label>
-            <input type="text" id="fData" value="${(item.dataMinistracao || '').replace(/"/g, '&quot;')}" placeholder="Ex: 2026-11-08 ou Pronto para Ministrar">
+            <input type="text" id="fData" value="${esc(item.dataMinistracao || '')}" placeholder="Ex: 2026-11-08 ou Pronto para Ministrar">
           </div>
           <div class="form-group">
             <label>Local / Culto de Ministracao</label>
-            <input type="text" id="fLocal" value="${(item.localMinistracao || '').replace(/"/g, '&quot;')}" placeholder="Ex: Culto da Familia (Domingo a noite)">
+            <input type="text" id="fLocal" value="${esc(item.localMinistracao || '')}" placeholder="Ex: Culto da Familia (Domingo a noite)">
           </div>
           <div class="form-group full">
             <label>Anotacoes de retorno (apos pregar)</label>
-            <textarea id="fRetorno" rows="2" placeholder="Como a igreja recebeu, ajustes, testemunhos, o que repetir ou cortar...">${item.anotacoesRetorno || ''}</textarea>
+            <textarea id="fRetorno" rows="2" placeholder="Como a igreja recebeu, ajustes, testemunhos, o que repetir ou cortar...">${esc(item.anotacoesRetorno || '')}</textarea>
           </div>
           <div class="form-group full">
             <label>Proposição Homilética Central</label>
-            <input type="text" id="fProposicao" value="${(item.proposicao || '').replace(/"/g, '&quot;')}" placeholder="A ideia central da mensagem em uma frase clara">
+            <input type="text" id="fProposicao" value="${esc(item.proposicao || '')}" placeholder="A ideia central da mensagem em uma frase clara">
           </div>
           <div class="form-group full">
             <label>Texto Bíblico Base (NVT) *</label>
-            <textarea id="fNVT" rows="3" required>${item.versoes?.NVT || ''}</textarea>
+            <textarea id="fNVT" rows="3" required>${esc(item.versoes?.NVT || 'Ainda não cadastrado.')}</textarea>
           </div>
           <div class="form-group">
             <label>Textos de Apoio (separados por vírgula)</label>
-            <input type="text" id="fApoio" value="${(item.textosApoio || []).join(', ')}" placeholder="Ex: Romanos 8:28, Salmos 23:1">
+            <input type="text" id="fApoio" value="${esc((item.textosApoio || []).join(', '))}" placeholder="Ex: Romanos 8:28, Salmos 23:1">
           </div>
           <div class="form-group">
             <label>Tags / Palavras-chave (separadas por vírgula)</label>
-            <input type="text" id="fTags" value="${(item.tags || []).join(', ')}" placeholder="Ex: Fé, Deserto, Provisão">
+            <input type="text" id="fTags" value="${esc((item.tags || []).join(', '))}" placeholder="Ex: Fé, Deserto, Provisão">
           </div>
           <div class="form-group">
             <label>Louvor Âncora (Título da Canção)</label>
-            <input type="text" id="fLouvorTitulo" value="${(item.louvor?.titulo || '').replace(/"/g, '&quot;')}" placeholder="Ex: Deserto">
+            <input type="text" id="fLouvorTitulo" value="${esc(item.louvor?.titulo || '')}" placeholder="Ex: Deserto">
           </div>
           <div class="form-group">
             <label>Artista / Ministério & Tom do Pad</label>
             <div style="display:flex;gap:6px;">
-              <input type="text" id="fLouvorArtista" style="flex:1;" value="${(item.louvor?.artista || '').replace(/"/g, '&quot;')}" placeholder="Ex: Maria Marçal">
+              <input type="text" id="fLouvorArtista" style="flex:1;" value="${esc(item.louvor?.artista || '')}" placeholder="Ex: Maria Marçal">
               <select id="fLouvorTom" style="width:80px;">
                 ${['C', 'D', 'E', 'F', 'G', 'A'].map((k) => `<option value="${k}" ${(item.louvor?.tomPad || 'G') === k ? 'selected' : ''}>Tom ${k}</option>`).join('')}
               </select>
@@ -1494,41 +1601,41 @@
           </div>
           <div class="form-group full">
             <label>Trecho da Letra (Conexão com o Apelo)</label>
-            <input type="text" id="fLouvorTrecho" value="${(item.louvor?.trecho || '').replace(/"/g, '&quot;')}">
+            <input type="text" id="fLouvorTrecho" value="${esc(item.louvor?.trecho || '')}">
           </div>
           <div class="form-group full">
             <label>URL do YouTube (clipe / louvor ancora)</label>
-            <input type="url" id="fYoutube" value="${(item.louvor?.youtubeUrl || '').replace(/"/g, '&quot;')}" placeholder="https://www.youtube.com/watch?v=...">
+            <input type="url" id="fYoutube" value="${esc(item.louvor?.youtubeUrl || '')}" placeholder="https://www.youtube.com/watch?v=...">
           </div>
           <div class="form-group full">
             <label>Introdução & Contexto Histórico</label>
-            <textarea id="fIntro" rows="2">${item.esboco?.introducao || ''}</textarea>
+            <textarea id="fIntro" rows="2">${esc(item.esboco?.introducao || '')}</textarea>
           </div>
           <div class="form-group full">
             <label>Tópico I (Título, Exposição e Aplicação)</label>
-            <input type="text" id="fT1Titulo" value="${(top1.titulo || '').replace(/"/g, '&quot;')}" style="margin-bottom:4px;">
-            <textarea id="fT1Exp" rows="2" placeholder="Exposição bíblica do tópico I">${top1.exposicao || ''}</textarea>
-            <input type="text" id="fT1App" value="${(top1.aplicacao || '').replace(/"/g, '&quot;')}" placeholder="Aplicação prática do tópico I" style="margin-top:4px;">
+            <input type="text" id="fT1Titulo" value="${esc(top1.titulo || '')}" style="margin-bottom:4px;">
+            <textarea id="fT1Exp" rows="2" placeholder="Exposição bíblica do tópico I">${esc(top1.exposicao || '')}</textarea>
+            <input type="text" id="fT1App" value="${esc(top1.aplicacao || '')}" placeholder="Aplicação prática do tópico I" style="margin-top:4px;">
           </div>
           <div class="form-group full">
             <label>Tópico II (Título, Exposição e Aplicação)</label>
-            <input type="text" id="fT2Titulo" value="${(top2.titulo || '').replace(/"/g, '&quot;')}" style="margin-bottom:4px;">
-            <textarea id="fT2Exp" rows="2" placeholder="Exposição bíblica do tópico II">${top2.exposicao || ''}</textarea>
-            <input type="text" id="fT2App" value="${(top2.aplicacao || '').replace(/"/g, '&quot;')}" placeholder="Aplicação prática do tópico II" style="margin-top:4px;">
+            <input type="text" id="fT2Titulo" value="${esc(top2.titulo || '')}" style="margin-bottom:4px;">
+            <textarea id="fT2Exp" rows="2" placeholder="Exposição bíblica do tópico II">${esc(top2.exposicao || '')}</textarea>
+            <input type="text" id="fT2App" value="${esc(top2.aplicacao || '')}" placeholder="Aplicação prática do tópico II" style="margin-top:4px;">
           </div>
           <div class="form-group full">
             <label>Tópico III (Título, Exposição e Aplicação)</label>
-            <input type="text" id="fT3Titulo" value="${(top3.titulo || '').replace(/"/g, '&quot;')}" style="margin-bottom:4px;">
-            <textarea id="fT3Exp" rows="2" placeholder="Exposição bíblica do tópico III">${top3.exposicao || ''}</textarea>
-            <input type="text" id="fT3App" value="${(top3.aplicacao || '').replace(/"/g, '&quot;')}" placeholder="Aplicação prática do tópico III" style="margin-top:4px;">
+            <input type="text" id="fT3Titulo" value="${esc(top3.titulo || '')}" style="margin-bottom:4px;">
+            <textarea id="fT3Exp" rows="2" placeholder="Exposição bíblica do tópico III">${esc(top3.exposicao || '')}</textarea>
+            <input type="text" id="fT3App" value="${esc(top3.aplicacao || '')}" placeholder="Aplicação prática do tópico III" style="margin-top:4px;">
           </div>
           <div class="form-group">
             <label>Conclusão</label>
-            <textarea id="fConclusao" rows="2">${item.esboco?.conclusao || ''}</textarea>
+            <textarea id="fConclusao" rows="2">${esc(item.esboco?.conclusao || '')}</textarea>
           </div>
           <div class="form-group">
             <label>Apelo Pastoral</label>
-            <textarea id="fApelo" rows="2">${item.esboco?.apelo || ''}</textarea>
+            <textarea id="fApelo" rows="2">${esc(item.esboco?.apelo || '')}</textarea>
           </div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:10px;">
@@ -1558,9 +1665,9 @@
         proposicao: document.getElementById('fProposicao').value.trim(),
         versoes: {
           NVT: nvtVal,
-          NVI: item.versoes?.NVI || nvtVal,
-          NTLH: item.versoes?.NTLH || nvtVal,
-          MENSAGEM: item.versoes?.MENSAGEM || nvtVal
+          NVI: item.versoes?.NVI || '',
+          NTLH: item.versoes?.NTLH || '',
+          MENSAGEM: item.versoes?.MENSAGEM || ''
         },
         textosApoio: document.getElementById('fApoio').value.split(',').map((s) => s.trim()).filter(Boolean),
         tags: document.getElementById('fTags').value.split(',').map((s) => s.trim()).filter(Boolean),
@@ -1614,14 +1721,37 @@
     modal.classList.add('open');
   }
 
-  function exportJSON() {
+  function exportJSON(suffix) {
     const blob = new Blob([JSON.stringify(acervo, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `acervo-homiletico-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `acervo-homiletico-backup-${suffix ? suffix + '-' : ''}${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function importJSONFile(file) {
+    if (!file) return;
+    file.text().then((text) => {
+      let parsed;
+      try { parsed = JSON.parse(text); } catch (e) { alert('Arquivo inválido: não é um JSON legivel.'); return; }
+      const list = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.acervo) ? parsed.acervo : null;
+      if (!list || !list.length) { alert('Backup sem passagens reconhecíveis. Nada foi alterado.'); return; }
+      const items = list.map(normalizeItem).filter((x) => x && (x.titulo || x.referencia));
+      if (!items.length) { alert('Nenhuma passagem válida encontrada no backup. Nada foi alterado.'); return; }
+      // IDs duplicados ganham um sufixo para nao colidirem nas telas.
+      const seen = new Set();
+      items.forEach((x) => { if (seen.has(x.id)) x.id = x.id + '-' + Math.random().toString(36).slice(2, 7); seen.add(x.id); });
+      if (!confirm(`Importar ${items.length} passagens deste backup? Elas substituem o acervo atual (${acervo.length} itens). Uma copia do acervo atual será baixada antes.`)) return;
+      snapshotCurrentData();
+      exportJSON('antes-de-importar');
+      acervo = items;
+      saveData();
+      activeView = 'clean';
+      renderAll();
+      alert(`Backup importado: ${items.length} passagens restauradas.`);
+    }).catch(() => alert('Não foi possível ler o arquivo selecionado.'));
   }
 
   function renderAll() {
@@ -1689,7 +1819,10 @@
       renderAll();
     });
     document.getElementById('newSermonBtn')?.addEventListener('click', () => openEditorModal(null));
-    document.getElementById('exportJsonBtn')?.addEventListener('click', exportJSON);
+    document.getElementById('exportJsonBtn')?.addEventListener('click', () => exportJSON());
+    const importInput = document.getElementById('importJsonInput');
+    document.getElementById('importJsonBtn')?.addEventListener('click', () => importInput && importInput.click());
+    importInput?.addEventListener('change', () => { importJSONFile(importInput.files && importInput.files[0]); importInput.value = ''; });
     document.getElementById('resetDataBtn')?.addEventListener('click', resetToDefaultData);
 
     const darkBtn = document.getElementById('toggleDarkBtn');
@@ -1719,14 +1852,15 @@
 
     document.getElementById('closePulpitBtn')?.addEventListener('click', () => {
       document.getElementById('pulpitOverlay')?.classList.remove('open');
+      releaseWakeLock();
     });
     document.getElementById('pulpitFontUp')?.addEventListener('click', () => {
       pulpitFontSize = Math.min(1.8, +(pulpitFontSize + 0.1).toFixed(2));
-      document.getElementById('pulpitBody')?.style.setProperty('--pulpit-scale', `${pulpitFontSize}rem`);
+      document.getElementById('pulpitBody')?.style.setProperty('--pulpit-scale', `${pulpitFontSize}rem`); try { localStorage.setItem(PULPIT_FONT_KEY, String(pulpitFontSize)); } catch (e) {}
     });
     document.getElementById('pulpitFontDown')?.addEventListener('click', () => {
       pulpitFontSize = Math.max(0.85, +(pulpitFontSize - 0.1).toFixed(2));
-      document.getElementById('pulpitBody')?.style.setProperty('--pulpit-scale', `${pulpitFontSize}rem`);
+      document.getElementById('pulpitBody')?.style.setProperty('--pulpit-scale', `${pulpitFontSize}rem`); try { localStorage.setItem(PULPIT_FONT_KEY, String(pulpitFontSize)); } catch (e) {}
     });
     document.getElementById('pulpitTimerToggle')?.addEventListener('click', (e) => {
       if (pulpitTimerInterval) {
@@ -1752,6 +1886,20 @@
       if (btn) btn.textContent = '▶ Iniciar';
     });
 
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      document.querySelectorAll('.modal-backdrop.open').forEach((bd) => bd.classList.remove('open'));
+      if (document.getElementById('pulpitOverlay')?.classList.contains('open')) {
+        document.getElementById('pulpitOverlay').classList.remove('open');
+        releaseWakeLock();
+      }
+    });
+    document.querySelectorAll('[data-status-drawer]').forEach((el) => {
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+      });
+    });
+
     document.querySelectorAll('.modal-backdrop').forEach((bd) => {
       bd.addEventListener('click', (e) => {
         if (e.target === bd) bd.classList.remove('open');
@@ -1765,7 +1913,24 @@
     renderAll();
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              const banner = document.getElementById('otaBanner');
+              if (banner) {
+                banner.hidden = false;
+                banner.className = 'ota-banner ota-update';
+                banner.innerHTML = '<span>Nova versão do app disponível.</span><span class="ota-actions"><button type="button" class="ota-btn gold" id="swReloadBtn">Atualizar agora</button><button type="button" class="ota-btn" id="swLaterBtn">Depois</button></span>';
+                document.getElementById('swReloadBtn')?.addEventListener('click', () => window.location.reload());
+                document.getElementById('swLaterBtn')?.addEventListener('click', () => { banner.hidden = true; });
+              }
+            }
+          });
+        });
+      }).catch(() => {});
     }
   });
 })();

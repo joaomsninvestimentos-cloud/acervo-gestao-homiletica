@@ -9,7 +9,7 @@
     { base: VERCEL_BASE, version: VERCEL_BASE + 'version.json' }
   ];
   const SKIP_KEY = 'acervo_ota_skip';
-  const APP_VERSION = '1.3.1';
+  const APP_VERSION = '1.4.0';
 
   function parseVersion(v) {
     return String(v || '')
@@ -140,7 +140,7 @@
       if (sessionStorage.getItem(SKIP_KEY) === latest.tag) return;
 
       setBanner(
-        '<span>Nova versao <strong>v' + latest.tag + '</strong> disponivel.</span>' +
+        '<span>Nova versão <strong>v' + String(latest.tag).replace(/[<>&"']/g, '') + '</strong> disponível.</span>' +
         '<span class="ota-actions">' +
         '<button type="button" class="ota-btn gold" id="otaUpdateBtn">Baixar atualizacao</button>' +
         '<button type="button" class="ota-btn" id="otaLaterBtn">Depois</button>' +
