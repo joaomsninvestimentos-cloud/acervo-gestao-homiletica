@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#1B2A4A">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -49,6 +49,10 @@
           <button class="icon-btn" id="exportJsonBtn" title="Exportar Backup JSON">
             ⬇️ Backup
           </button>
+          <button class="icon-btn" id="importJsonBtn" title="Importar Backup JSON">
+            ⬆️ Importar
+          </button>
+          <input type="file" id="importJsonInput" accept="application/json,.json" hidden>
           <button class="icon-btn" id="resetDataBtn" title="Restaurar as 61 passagens originais">
             ↺ 61
           </button>
@@ -58,19 +62,19 @@
 
       <!-- KPI Strip (1. Tela Limpa | 2. Gaveta Pregadas | 3. Gaveta Esboço Pronto | 4. Gaveta Em Acervo) -->
       <div class="kpi-strip">
-        <div class="kpi-card active" data-status-drawer="clean" title="Fechar gavetas e deixar a tela limpa">
+        <div class="kpi-card active" data-status-drawer="clean" role="button" tabindex="0" title="Fechar gavetas e deixar a tela limpa">
           <div class="kpi-num" id="kpiTotal">61</div>
           <div class="kpi-label">✨ Tela Limpa</div>
         </div>
-        <div class="kpi-card" data-status-drawer="pregada" title="Abrir Gaveta: Exposição Pregada">
+        <div class="kpi-card" data-status-drawer="pregada" role="button" tabindex="0" title="Abrir Gaveta: Exposição Pregada">
           <div class="kpi-num" id="kpiPregada" style="color:#4ADE80;">6</div>
           <div class="kpi-label">1. Pregadas</div>
         </div>
-        <div class="kpi-card" data-status-drawer="pronto" title="Abrir Gaveta: Esboço Pronto">
+        <div class="kpi-card" data-status-drawer="pronto" role="button" tabindex="0" title="Abrir Gaveta: Esboço Pronto">
           <div class="kpi-num" id="kpiPronto" style="color:#FBBF24;">6</div>
           <div class="kpi-label">2. Esboço Pronto</div>
         </div>
-        <div class="kpi-card" data-status-drawer="acervo" title="Abrir Gaveta: Em Acervo">
+        <div class="kpi-card" data-status-drawer="acervo" role="button" tabindex="0" title="Abrir Gaveta: Em Acervo">
           <div class="kpi-num" id="kpiAcervo" style="color:#60A5FA;">49</div>
           <div class="kpi-label">3. Em Acervo</div>
         </div>
@@ -100,7 +104,7 @@
         <span class="handles-label">🗄️ Escolha uma Gaveta Temática para abrir:</span>
         <div class="search-box">
           <span class="search-icon">🔍</span>
-          <input type="search" id="searchInput" placeholder="Buscar versículo, livro ou louvor...">
+          <input type="search" id="searchInput" aria-label="Buscar no acervo" placeholder="Buscar versículo, livro ou louvor...">
           <button class="clear-search" id="clearSearchBtn" title="Limpar busca">✕</button>
         </div>
       </div>
@@ -118,15 +122,15 @@
       </button>
       <button class="nav-item" data-nav="pronto">
         <span>🔥</span>
-        <span>Prontos (6)</span>
+        <span id="navProntoCount">Prontos (6)</span>
       </button>
       <button class="nav-item" data-nav="pregada">
         <span>✅</span>
-        <span>Pregadas (6)</span>
+        <span id="navPregadaCount">Pregadas (6)</span>
       </button>
       <button class="nav-item" data-nav="acervo">
         <span>💡</span>
-        <span>Acervo (49)</span>
+        <span id="navAcervoCount">Acervo (49)</span>
       </button>
       <button class="nav-item" data-nav="ia">
         <span>🤖</span>

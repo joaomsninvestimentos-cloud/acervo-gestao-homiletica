@@ -9,3 +9,5 @@ www/
 release.keystore
 local.properties
 *.apk
+
+__pycache__/

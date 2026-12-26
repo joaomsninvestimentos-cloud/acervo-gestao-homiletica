@@ -48,6 +48,8 @@ def write_png(path, size):
 
 
 def main():
+    for size in (192, 512):
+        write_png(Path("icons") / f"icon-{size}.png", size)
     for folder, size in SIZES.items():
         d = OUT / folder
         write_png(d / "ic_launcher.png", size)
