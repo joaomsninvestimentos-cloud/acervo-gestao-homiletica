@@ -50,11 +50,13 @@ def write_png(path, size):
 def main():
     for size in (192, 512):
         write_png(Path("icons") / f"icon-{size}.png", size)
-    for folder, size in SIZES.items():
-        d = OUT / folder
-        write_png(d / "ic_launcher.png", size)
-        write_png(d / "ic_launcher_round.png", size)
-        write_png(d / "ic_launcher_foreground.png", size)
+    # build:web runs before Capacitor creates android/ in CI.
+    if OUT.is_dir():
+        for folder, size in SIZES.items():
+            d = OUT / folder
+            write_png(d / "ic_launcher.png", size)
+            write_png(d / "ic_launcher_round.png", size)
+            write_png(d / "ic_launcher_foreground.png", size)
     print("icons generated")
 
 
